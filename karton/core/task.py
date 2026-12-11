@@ -38,6 +38,19 @@ class TaskState(enum.Enum):
     CRASHED = "Crashed"  # Task crashed
 
 
+# The only legal status transitions. A task is declared unrouted, gets forked
+# into a SPAWNED copy per consumer by karton-system, the consumer moves it to
+# STARTED and then FINISHED/CRASHED. A CRASHED task can only be restarted
+# (which forks a fresh DECLARED task) or cancelled.
+LEGAL_STATUS_TRANSITIONS: dict[TaskState, set[TaskState]] = {
+    TaskState.DECLARED: {TaskState.SPAWNED, TaskState.FINISHED},
+    TaskState.SPAWNED: {TaskState.STARTED, TaskState.FINISHED, TaskState.CRASHED},
+    TaskState.STARTED: {TaskState.FINISHED, TaskState.CRASHED},
+    TaskState.CRASHED: {TaskState.FINISHED},
+    TaskState.FINISHED: set(),  # absorbing state
+}
+
+
 class TaskPriority(enum.Enum):
     HIGH = "high"
     NORMAL = "normal"
@@ -126,6 +139,7 @@ class Task:
     __slots__ = (
         "_headers_persistent_keys",
         "_parent_token",
+        "_status",
         "_token",
         "error",
         "headers",
@@ -136,7 +150,6 @@ class Task:
         "payload_persistent",
         "priority",
         "root_uid",
-        "status",
         "uid",
     )
 
@@ -188,6 +201,7 @@ class Task:
         self.error = error
         self.headers = {**headers, **headers_persistent}
         self._headers_persistent_keys = set(headers_persistent.keys())
+        self._status: TaskState | None = None
         self.status = _status or TaskState.DECLARED
 
         self.last_update: float = _last_update or time.time()
@@ -202,6 +216,21 @@ class Task:
     @property
     def headers_persistent(self) -> dict[str, Any]:
         return {k: v for k, v in self.headers.items() if self.is_header_persistent(k)}
+
+    @property
+    def status(self) -> TaskState:
+        # Class invariant: __init__ assigns a status, so _status is set
+        # before the task is ever observable.
+        assert self._status is not None
+        return self._status
+
+    @status.setter
+    def status(self, status: TaskState) -> None:
+        # Postcondition of every status change: the new status must follow the
+        # task state machine. Assignment on a freshly constructed task (from
+        # __init__, unserialize, fork_task) initializes the state instead.
+        assert self._status is None or status in LEGAL_STATUS_TRANSITIONS[self._status]
+        self._status = status
 
     @property
     def receiver(self) -> str | None:

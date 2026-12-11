@@ -490,6 +490,9 @@ class KartonAsyncBackend(KartonBackendBase, KartonAsyncBackendProtocol):
         :param pipe: Optional pipeline object if operation is a part of pipeline
         """
         rs = pipe or self.redis
+        # Postcondition: consumer queues hold only routed tasks whose
+        # receiver matches the queue owner
+        assert task.receiver == identity and task.status is TaskState.SPAWNED
         await rs.rpush(self.get_queue_name(identity, task.priority), task.uid)
 
     async def consume_queues(
@@ -557,7 +560,13 @@ class KartonAsyncBackend(KartonBackendBase, KartonAsyncBackendProtocol):
         if not item:
             return None
         _queue, data = item
-        return await self.get_task(data)
+        task = await self.get_task(data)
+        # Deliver only tasks that are still routable: a task cancelled while
+        # waiting in the queue is marked FINISHED and must not be processed.
+        # Dangling uids (task GC'd before delivery) return None as well.
+        if task is None or task.status is not TaskState.SPAWNED:
+            return None
+        return task
 
     async def restart_task(self, task: Task) -> Task:
         """

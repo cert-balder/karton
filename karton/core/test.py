@@ -238,7 +238,9 @@ class KartonTestCase(unittest.TestCase):
         of LocalResources to RemoteResources
         """
         task = incoming_task.fork_task()
-        task.status = TaskState.STARTED
+        # Simulate routing (karton-system forks the task to this consumer)
+        # before the consumer moves it to STARTED in process()
+        task.status = TaskState.SPAWNED
         task.headers.update({"receiver": self.karton.identity})
 
         def local_resource_to_remote(obj):
